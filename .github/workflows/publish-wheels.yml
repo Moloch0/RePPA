@@ -1,14 +1,76 @@
 name: Publish RePPA wheels
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: publish-reppa
+  cancel-in-progress: false
+
 jobs:
+  check-release:
+    name: Check whether the version is new
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.release.outputs.publish }}
+      version: ${{ steps.release.outputs.version }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Read version and query PyPI
+        id: release
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          import tomllib
+          import urllib.error
+          import urllib.request
+
+          with open("pyproject.toml", "rb") as stream:
+              version = tomllib.load(stream)["project"]["version"]
+
+          url = f"https://pypi.org/pypi/RePPA/{version}/json"
+          try:
+              with urllib.request.urlopen(url, timeout=30) as response:
+                  response.read(1)
+          except urllib.error.HTTPError as error:
+              if error.code != 404:
+                  raise
+              publish = "true"
+          else:
+              publish = "false"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"version={version}", file=output)
+              print(f"publish={publish}", file=output)
+          PY
+
+      - name: Report decision
+        run: |
+          if [[ "${{ steps.release.outputs.publish }}" == "true" ]]; then
+            echo "RePPA ${{ steps.release.outputs.version }} is new and will be published."
+          else
+            echo "RePPA ${{ steps.release.outputs.version }} already exists on PyPI; nothing to do."
+          fi
+
   build-wheels:
     name: Build Linux wheels
+    needs: check-release
+    if: needs.check-release.outputs.publish == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -29,7 +91,10 @@ jobs:
 
   publish:
     name: Publish to PyPI
-    needs: build-wheels
+    needs:
+      - check-release
+      - build-wheels
+    if: needs.check-release.outputs.publish == 'true'
     runs-on: ubuntu-latest
     environment:
       name: pypi
