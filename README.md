@@ -7,11 +7,17 @@ assignment must satisfy the directed pairwise admissibility relation.
 
 ## Installation
 
-Install the Python package directly from the tagged public repository:
+Install a prebuilt Linux wheel from PyPI:
 
 ```bash
-python -m pip install \
-  "RePPA @ git+https://github.com/Moloch0/RePPA.git@v0.2.0"
+python -m pip install RePPA
+```
+
+For development, clone the repository and use an editable installation. C++
+source or header changes require reinstalling so that the extension is rebuilt:
+
+```bash
+python -m pip install -e . --no-build-isolation
 ```
 
 The C++ library supports normal CMake installation and package discovery:

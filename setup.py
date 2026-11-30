@@ -8,13 +8,21 @@ from pybind11.setup_helpers import Pybind11Extension, build_ext
 from setuptools import setup
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent
-TOOLCHAIN_BIN = Path(sys.prefix) / "bin"
-ENVIRONMENT_CC = TOOLCHAIN_BIN / "x86_64-conda-linux-gnu-cc"
-ENVIRONMENT_CXX = TOOLCHAIN_BIN / "x86_64-conda-linux-gnu-c++"
-if ENVIRONMENT_CC.is_file() and ENVIRONMENT_CXX.is_file():
-    os.environ["CC"] = str(ENVIRONMENT_CC)
-    os.environ["CXX"] = str(ENVIRONMENT_CXX)
+include_dirs = ["reppa/include"]
+
+boost_include_dir = os.environ.get("BOOST_INCLUDEDIR")
+if boost_include_dir:
+    include_dirs.append(boost_include_dir)
+else:
+    environment_include = Path(sys.prefix) / "include"
+    boost_header = (
+        environment_include
+        / "boost"
+        / "multiprecision"
+        / "cpp_int.hpp"
+    )
+    if boost_header.is_file():
+        include_dirs.append(str(environment_include))
 
 
 setup(
@@ -26,10 +34,7 @@ setup(
                 "reppa/src/problem.cpp",
                 "reppa/src/rpr.cpp",
             ],
-            include_dirs=[
-                "reppa/include",
-                str(Path(sys.prefix) / "include"),
-            ],
+            include_dirs=include_dirs,
             extra_compile_args=["-O3", "-fopenmp"],
             extra_link_args=["-fopenmp"],
             cxx_std=20,

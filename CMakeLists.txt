@@ -4,7 +4,7 @@ project(RePPA VERSION 0.2.0 LANGUAGES CXX)
 
 include(CMakePackageConfigHelpers)
 include(GNUInstallDirs)
-find_package(OpenMP)
+find_package(OpenMP REQUIRED)
 find_package(Boost REQUIRED)
 
 add_library(RePPA STATIC
@@ -20,9 +20,7 @@ target_include_directories(RePPA
 )
 target_include_directories(RePPA PRIVATE ${Boost_INCLUDE_DIRS})
 set_target_properties(RePPA PROPERTIES POSITION_INDEPENDENT_CODE ON)
-if(OpenMP_CXX_FOUND)
-    target_link_libraries(RePPA PUBLIC OpenMP::OpenMP_CXX)
-endif()
+target_link_libraries(RePPA PUBLIC OpenMP::OpenMP_CXX)
 
 install(
     TARGETS RePPA
