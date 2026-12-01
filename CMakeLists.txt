@@ -34,6 +34,10 @@ install(
     DIRECTORY reppa/include/reppa
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )
+install(
+    FILES LICENSE NOTICE
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/licenses/RePPA
+)
 
 configure_package_config_file(
     cmake/RePPAConfig.cmake.in

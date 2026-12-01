@@ -3,3 +3,4 @@ recursive-include reppa/src *.cpp
 recursive-include cmake *.cmake.in
 include CMakeLists.txt
 include LICENSE
+include NOTICE
