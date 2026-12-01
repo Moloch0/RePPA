@@ -102,12 +102,34 @@ struct Metrics {
 
 struct RoundStatistics {
     std::uint32_t round{};
+    std::string kind{"epoch"};
     Metrics candidate;
+    std::uint64_t setup_wall_ns{};
     std::uint64_t relax_wall_ns{};
     std::uint64_t project_wall_ns{};
+    std::uint64_t legal_frontier_wall_ns{};
     std::uint64_t legal_wall_ns{};
+    std::uint64_t acceptance_wall_ns{};
     std::uint64_t total_wall_ns{};
     bool accepted{};
+};
+
+struct InitializationStatistics {
+    std::uint64_t ordering_wall_ns{};
+    std::uint64_t seed_construction_wall_ns{};
+    std::uint64_t seed_audit_wall_ns{};
+    std::uint64_t state_construction_wall_ns{};
+    std::uint64_t total_wall_ns{};
+};
+
+struct SolverTimingStatistics {
+    std::uint64_t input_validation_wall_ns{};
+    std::uint64_t workspace_construction_wall_ns{};
+    std::uint64_t initialization_wall_ns{};
+    std::uint64_t search_wall_ns{};
+    std::uint64_t final_validation_wall_ns{};
+    std::uint64_t result_materialization_wall_ns{};
+    std::uint64_t native_total_wall_ns{};
 };
 
 struct SolverConfig {
@@ -116,11 +138,16 @@ struct SolverConfig {
     std::uint32_t threads{48};
     std::uint32_t max_epochs{5};
     std::string initialization{"asc"};
+    bool validate_input{true};
 };
 
 struct SolverStatistics {
     std::vector<RoundStatistics> rounds;
     TerminationReason termination_reason{TerminationReason::max_epochs_reached};
+    TerminationReason final_refinement_termination_reason{
+        TerminationReason::no_strict_improvement};
+    InitializationStatistics initialization;
+    SolverTimingStatistics timing;
 };
 
 struct PartitionAudit {
@@ -144,6 +171,7 @@ struct SolverProvenance {
     std::string numerical_policy{"exact_integer_cross_multiplication"};
     std::string optimality_claim{"heuristic_local_optimum"};
     bool deterministic_reduction{true};
+    std::string input_validation_mode{"full"};
     std::uint32_t max_epochs{};
     ExactRatio min_delta;
     std::string termination_reason;

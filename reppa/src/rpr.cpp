@@ -140,51 +140,66 @@ struct Graph {
     const u64* off = nullptr;
     const u32* adj = nullptr;
     const std::uint8_t* admissibility = nullptr;
-    static Graph view(reppa::SparseProblemView csr) {
+    static Graph view(
+        reppa::SparseProblemView csr,
+        bool validate_input) {
         if (csr.node_count() > std::numeric_limits<u32>::max() ||
             csr.offsets.empty() || csr.offsets.front() != 0 ||
             csr.offsets.back() != csr.nodes.size() ||
             csr.arc_admissibility.size() != csr.nodes.size() ||
-            !std::is_sorted(csr.offsets.begin(), csr.offsets.end()) ||
             csr.nodes.size() % 2 != 0 ||
             csr.reference_edges != csr.nodes.size() / 2) {
             throw std::invalid_argument(
                 "RPR solver received an incompatible symmetric CSR");
         }
-        for (std::size_t source = 0; source < csr.node_count(); ++source) {
-            u32 previous = INVALID;
-            for (u64 edge = csr.offsets[source];
-                 edge < csr.offsets[source + 1]; ++edge) {
-                const u32 target = csr.nodes[edge];
-                if (target >= csr.node_count() ||
-                    target == source ||
-                    (previous != INVALID && target <= previous) ||
-                    (csr.arc_admissibility[edge] & ~std::uint8_t{3}) != 0) {
-                    throw std::invalid_argument(
-                        "RPR solver received an invalid sparse graph arc");
-                }
-                previous = target;
+        if (validate_input) {
+            if (!std::is_sorted(csr.offsets.begin(), csr.offsets.end())) {
+                throw std::invalid_argument(
+                    "RPR solver received non-monotonic CSR offsets");
+            }
+            std::size_t forward_arc_count = 0;
+            for (std::size_t source = 0; source < csr.node_count(); ++source) {
+                u32 previous = INVALID;
+                for (u64 edge = csr.offsets[source];
+                     edge < csr.offsets[source + 1]; ++edge) {
+                    const u32 target = csr.nodes[edge];
+                    if (target >= csr.node_count() ||
+                        target == source ||
+                        (previous != INVALID && target <= previous) ||
+                        (csr.arc_admissibility[edge] & ~std::uint8_t{3}) != 0) {
+                        throw std::invalid_argument(
+                            "RPR solver received an invalid sparse graph arc");
+                    }
+                    previous = target;
+                    if (source >= target) continue;
+                    ++forward_arc_count;
 
-                const auto reverse_begin =
-                    csr.nodes.begin() + csr.offsets[target];
-                const auto reverse_end =
-                    csr.nodes.begin() + csr.offsets[target + 1];
-                const auto reverse = std::lower_bound(
-                    reverse_begin, reverse_end, static_cast<u32>(source));
-                if (reverse == reverse_end || *reverse != source) {
-                    throw std::invalid_argument(
-                        "RPR reference graph CSR must be symmetric");
+                    const auto reverse_begin =
+                        csr.nodes.begin() + csr.offsets[target];
+                    const auto reverse_end =
+                        csr.nodes.begin() + csr.offsets[target + 1];
+                    const auto reverse = std::lower_bound(
+                        reverse_begin, reverse_end, static_cast<u32>(source));
+                    if (reverse == reverse_end || *reverse != source) {
+                        throw std::invalid_argument(
+                            "RPR reference graph CSR must be symmetric");
+                    }
+                    const auto reverse_index = static_cast<std::size_t>(
+                        reverse - csr.nodes.begin());
+                    const std::uint8_t expected_reverse =
+                        static_cast<std::uint8_t>(
+                            ((csr.arc_admissibility[edge] & 1u) << 1) |
+                            ((csr.arc_admissibility[edge] & 2u) >> 1));
+                    if (csr.arc_admissibility[reverse_index] != expected_reverse) {
+                        throw std::invalid_argument(
+                            "RPR admissibility bits disagree across reverse arcs");
+                    }
                 }
-                const auto reverse_index = static_cast<std::size_t>(
-                    reverse - csr.nodes.begin());
-                const std::uint8_t expected_reverse =
-                    static_cast<std::uint8_t>(
-                        ((csr.arc_admissibility[edge] & 1u) << 1) |
-                        ((csr.arc_admissibility[edge] & 2u) >> 1));
-                if (csr.arc_admissibility[reverse_index] != expected_reverse) {
-                    throw std::invalid_argument(
-                        "RPR admissibility bits disagree across reverse arcs");
-                }
+            }
+            if (forward_arc_count !=
+                csr.nodes.size() - forward_arc_count) {
+                throw std::invalid_argument(
+                    "RPR reference graph CSR must contain balanced arc pairs");
             }
         }
         const auto node_count = static_cast<u32>(csr.node_count());
@@ -290,6 +305,7 @@ public:
 
     void initialize(const std::string& init_mode) {
         double t0 = sec_now();
+        const double ordering0 = sec_now();
         std::vector<u32> order;
         if (init_mode == "desc" || init_mode == "asc") {
             order.resize(n);
@@ -318,23 +334,29 @@ public:
                 });
             }
         }
+        const double ordering1 = sec_now();
 
+        const double seed0 = sec_now();
         Seed seed = init_mode == "desc"
             ? make_greedy(order, false, "desc")
             : init_mode == "asc"
                 ? make_greedy(order, true, "asc")
                 : make_local_max();
+        const double seed1 = sec_now();
+        const double audit0 = sec_now();
         seed.a = audit(seed.part, seed.size);
         if (!objective_defined(seed.a)) {
             seed = make_single_edge_seed();
             seed.a = audit(seed.part, seed.size);
         }
+        const double audit1 = sec_now();
         if (verbose) std::cerr << "seed " << seed.name << ": T=" << seed.a.T
                   << " P=" << seed.a.P
                   << " J_lambda=" << objective_value(seed.a)
                   << " F1=" << f1(seed.a) << "\n";
         if (!objective_defined(seed.a))
             throw std::runtime_error("J_lambda is undefined for initialization seed");
+        const double state0 = sec_now();
         workPart = std::move(seed.part);
         workSize = std::move(seed.size);
         workRepresentative.assign(n, INVALID);
@@ -344,6 +366,13 @@ public:
         build_coloring();
         for (auto& sc : tls) sc.legalPendingByColor.resize(numColors);
         selectedInitialization = seed.name;
+        const double state1 = sec_now();
+        initializationStatistics = {
+            .ordering_wall_ns = wall_ns(ordering1 - ordering0),
+            .seed_construction_wall_ns = wall_ns(seed1 - seed0),
+            .seed_audit_wall_ns = wall_ns(audit1 - audit0),
+            .state_construction_wall_ns = wall_ns(state1 - state0),
+            .total_wall_ns = wall_ns(state1 - t0)};
         if (verbose) std::cerr << "chosen seed=" << selectedInitialization << " colors=" << numColors
                   << " init_time=" << (sec_now() - t0) << " s\n";
     }
@@ -357,9 +386,11 @@ public:
 
         for (u32 epoch = 0; epoch < max_epochs; ++epoch) {
             const double t0 = sec_now();
+            const double setup0 = sec_now();
             const Audit startAudit = workAudit;
             const ObjectiveAnchor anchor = make_anchor(startAudit);
             begin_transaction();
+            const double setup1 = sec_now();
             if (verbose) std::cerr << "epoch=" << epoch
                       << " start T=" << workAudit.T << " P=" << workAudit.P
                       << " J_lambda=" << objective_value(workAudit)
@@ -394,7 +425,9 @@ public:
             // Dynamic pending is exact/conservative and automatically expands
             // to the full vertex set when transaction changes are dense.
             legalDynamicMode = true;
+            const double tf0 = sec_now();
             seed_dynamic_legal_pending_from_transaction();
+            const double tf1 = sec_now();
             const double tl0 = sec_now();
             const u64 movedL = local_move_sweep(
                 true, anchor.penaltyNum, anchor.penaltyDen,
@@ -402,6 +435,7 @@ public:
             const double tl1 = sec_now();
 
             const bool accept = objective_better(workAudit, startAudit);
+            const auto candidateMetrics = metrics(workAudit);
             if (verbose) std::cerr << "  epoch_summary relax=" << (tr1-tr0)
                       << " project=" << (tp1-tp0)
                       << " legal=" << (tl1-tl0)
@@ -415,16 +449,8 @@ public:
                       << " accept=" << (accept ? 1 : 0)
                       << " epoch_time=" << (sec_now()-t0) << " s\n";
 
-            reppa::RoundStatistics round;
-            round.round = static_cast<std::uint32_t>(roundStatistics.size());
-            round.candidate = metrics(workAudit);
-            round.relax_wall_ns = wall_ns(tr1 - tr0);
-            round.project_wall_ns = wall_ns(tp1 - tp0);
-            round.legal_wall_ns = wall_ns(tl1 - tl0);
-            round.total_wall_ns = wall_ns(sec_now() - t0);
-            round.accepted = accept;
-            roundStatistics.push_back(round);
-
+            const double acceptance0 = sec_now();
+            bool stop = false;
             if (accept) {
                 const bool continue_search =
                     objective_gain_at_least(workAudit, startAudit, min_delta);
@@ -434,7 +460,7 @@ public:
                 if (!continue_search) {
                     terminationReason =
                         reppa::TerminationReason::min_delta_reached;
-                    break;
+                    stop = true;
                 }
             } else {
                 rollback_transaction(startAudit);
@@ -443,8 +469,24 @@ public:
                 internalReady = false;
                 build_internal_cache();
                 terminationReason = reppa::TerminationReason::no_strict_improvement;
-                break;
+                stop = true;
             }
+            const double acceptance1 = sec_now();
+
+            reppa::RoundStatistics round;
+            round.round = static_cast<std::uint32_t>(roundStatistics.size());
+            round.kind = "epoch";
+            round.candidate = candidateMetrics;
+            round.setup_wall_ns = wall_ns(setup1 - setup0);
+            round.relax_wall_ns = wall_ns(tr1 - tr0);
+            round.project_wall_ns = wall_ns(tp1 - tp0);
+            round.legal_frontier_wall_ns = wall_ns(tf1 - tf0);
+            round.legal_wall_ns = wall_ns(tl1 - tl0);
+            round.acceptance_wall_ns = wall_ns(acceptance1 - acceptance0);
+            round.total_wall_ns = wall_ns(sec_now() - t0);
+            round.accepted = accept;
+            roundStatistics.push_back(std::move(round));
+            if (stop) break;
         }
 
         refine_legal(min_delta);
@@ -467,9 +509,19 @@ public:
         return roundStatistics;
     }
 
+    [[nodiscard]] const reppa::InitializationStatistics&
+    initialization_statistics() const noexcept {
+        return initializationStatistics;
+    }
+
     [[nodiscard]] reppa::TerminationReason
     termination_reason() const noexcept {
         return terminationReason;
+    }
+
+    [[nodiscard]] reppa::TerminationReason
+    final_refinement_termination_reason() const noexcept {
+        return finalRefinementTerminationReason;
     }
 
     [[nodiscard]] const std::string& selected_initialization() const noexcept {
@@ -499,8 +551,11 @@ private:
     const bool verbose;
     std::string selectedInitialization;
     std::vector<reppa::RoundStatistics> roundStatistics;
+    reppa::InitializationStatistics initializationStatistics;
     reppa::TerminationReason terminationReason{
         reppa::TerminationReason::max_epochs_reached};
+    reppa::TerminationReason finalRefinementTerminationReason{
+        reppa::TerminationReason::no_strict_improvement};
 
     // Single persistent accepted/current state. Successful epochs mutate
     // this state in place; speculative changes are protected by sparse undo logs.
@@ -752,13 +807,23 @@ private:
 
     void refine_legal(const LambdaRatio& min_delta) {
         legalDynamicMode = true;
-        seed_all_dynamic_legal_pending();
+        bool firstSweep = true;
 
         for (;;) {
             const double t0 = sec_now();
+            const double setup0 = sec_now();
             const Audit startAudit = workAudit;
             const ObjectiveAnchor anchor = make_anchor(startAudit);
             begin_transaction();
+            const double setup1 = sec_now();
+            const double frontier0 = sec_now();
+            if (firstSweep) {
+                seed_all_dynamic_legal_pending();
+                firstSweep = false;
+            } else {
+                refresh_dynamic_legal_stats();
+            }
+            const double frontier1 = sec_now();
             const double tl0 = sec_now();
             const u64 moved = local_move_sweep(
                 true,
@@ -767,35 +832,49 @@ private:
                 (roundStatistics.size() & 1u) == 0u);
             const double tl1 = sec_now();
             const bool accept = objective_better(workAudit, startAudit);
+            const auto candidateMetrics = metrics(workAudit);
 
-            reppa::RoundStatistics round;
-            round.round = static_cast<std::uint32_t>(roundStatistics.size());
-            round.candidate = metrics(workAudit);
-            round.legal_wall_ns = wall_ns(tl1 - tl0);
-            round.total_wall_ns = wall_ns(sec_now() - t0);
-            round.accepted = accept;
-            roundStatistics.push_back(round);
-
+            const double acceptance0 = sec_now();
+            bool stop = false;
             if (!accept) {
                 rollback_transaction(startAudit);
                 internalReady = false;
                 build_internal_cache();
-                break;
+                finalRefinementTerminationReason =
+                    reppa::TerminationReason::no_strict_improvement;
+                stop = true;
+            } else {
+                const bool continue_refinement =
+                    objective_gain_at_least(workAudit, startAudit, min_delta);
+                commit_transaction();
+                if (verbose) {
+                    std::cerr << "  final_legal moved=" << moved
+                              << " T=" << workAudit.T
+                              << " P=" << workAudit.P
+                              << " J_lambda=" << objective_value(workAudit)
+                              << " continue=" << (continue_refinement ? 1 : 0)
+                              << " time=" << (sec_now() - t0) << " s\n";
+                }
+                if (!continue_refinement) {
+                    finalRefinementTerminationReason =
+                        reppa::TerminationReason::min_delta_reached;
+                    stop = true;
+                }
             }
+            const double acceptance1 = sec_now();
 
-            const bool continue_refinement =
-                objective_gain_at_least(workAudit, startAudit, min_delta);
-            commit_transaction();
-            if (verbose) {
-                std::cerr << "  final_legal moved=" << moved
-                          << " T=" << workAudit.T
-                          << " P=" << workAudit.P
-                          << " J_lambda=" << objective_value(workAudit)
-                          << " continue=" << (continue_refinement ? 1 : 0)
-                          << " time=" << (sec_now() - t0) << " s\n";
-            }
-            if (!continue_refinement) break;
-            refresh_dynamic_legal_stats();
+            reppa::RoundStatistics round;
+            round.round = static_cast<std::uint32_t>(roundStatistics.size());
+            round.kind = "final_legal";
+            round.candidate = candidateMetrics;
+            round.setup_wall_ns = wall_ns(setup1 - setup0);
+            round.legal_frontier_wall_ns = wall_ns(frontier1 - frontier0);
+            round.legal_wall_ns = wall_ns(tl1 - tl0);
+            round.acceptance_wall_ns = wall_ns(acceptance1 - acceptance0);
+            round.total_wall_ns = wall_ns(sec_now() - t0);
+            round.accepted = accept;
+            roundStatistics.push_back(std::move(round));
+            if (stop) break;
         }
     }
 
@@ -2210,6 +2289,16 @@ static LambdaRatio parse_lambda_ratio(std::string_view text) {
 namespace reppa {
 namespace {
 
+using NativeClock = std::chrono::steady_clock;
+
+std::uint64_t elapsed_ns(
+    NativeClock::time_point begin,
+    NativeClock::time_point end = NativeClock::now()) noexcept {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(end - begin)
+            .count());
+}
+
 SolverProvenance make_provenance(
     const SolverConfig& config,
     const ExactRatio& min_delta,
@@ -2225,6 +2314,7 @@ SolverProvenance make_provenance(
         .numerical_policy = "exact_integer_cross_multiplication",
         .optimality_claim = "heuristic_local_optimum",
         .deterministic_reduction = true,
+        .input_validation_mode = config.validate_input ? "full" : "trusted",
         .max_epochs = config.max_epochs,
         .min_delta = min_delta,
         .termination_reason = to_string(termination_reason)};
@@ -2306,6 +2396,10 @@ const char* to_string(TerminationReason reason) noexcept {
 PartitionResult partition(
     SparseProblemView problem,
     const SolverConfig& config) {
+    const auto native_start = NativeClock::now();
+    SolverTimingStatistics timing;
+
+    const auto input_validation_start = NativeClock::now();
     validate_solver_inputs(problem, config);
     const ExactRatio parsed_lambda = parse_unit_exact_ratio(
         config.recall_weight, "recall_weight");
@@ -2320,33 +2414,64 @@ PartitionResult partition(
     omp_set_num_threads(static_cast<int>(config.threads));
 #endif
 
-    auto graph = lstar::Graph::view(problem);
+    auto graph = lstar::Graph::view(problem, config.validate_input);
     if (problem.reference_edges == 0) {
-        return make_singleton_result(
+        timing.input_validation_wall_ns =
+            elapsed_ns(input_validation_start);
+        const auto materialization_start = NativeClock::now();
+        auto result = make_singleton_result(
             problem,
             config,
             parsed_lambda,
             parsed_min_delta,
             TerminationReason::objective_undefined_no_reference_edges);
+        timing.result_materialization_wall_ns =
+            elapsed_ns(materialization_start);
+        timing.native_total_wall_ns = elapsed_ns(native_start);
+        result.statistics.timing = timing;
+        return result;
     }
-    const bool has_admissible_pair = std::any_of(
-        problem.arc_admissibility.begin(),
-        problem.arc_admissibility.end(),
-        [](std::uint8_t value) { return (value & 1u) != 0; });
-    if (!has_admissible_pair && parsed_lambda.numerator == 0) {
-        return make_singleton_result(
+    const bool lacks_required_admissible_pair =
+        parsed_lambda.numerator == 0 &&
+        !std::any_of(
+            problem.arc_admissibility.begin(),
+            problem.arc_admissibility.end(),
+            [](std::uint8_t value) { return (value & 1u) != 0; });
+    if (lacks_required_admissible_pair) {
+        timing.input_validation_wall_ns =
+            elapsed_ns(input_validation_start);
+        const auto materialization_start = NativeClock::now();
+        auto result = make_singleton_result(
             problem,
             config,
             parsed_lambda,
             parsed_min_delta,
             TerminationReason::objective_undefined_no_admissible_pairs);
+        timing.result_materialization_wall_ns =
+            elapsed_ns(materialization_start);
+        timing.native_total_wall_ns = elapsed_ns(native_start);
+        result.statistics.timing = timing;
+        return result;
     }
+    timing.input_validation_wall_ns = elapsed_ns(input_validation_start);
 
+    const auto workspace_start = NativeClock::now();
     lstar::Solver solver(graph, lambda, false);
-    solver.initialize(config.initialization);
-    solver.solve(config.max_epochs, min_delta);
-    solver.verify_final_partition();
+    timing.workspace_construction_wall_ns = elapsed_ns(workspace_start);
 
+    const auto initialization_start = NativeClock::now();
+    solver.initialize(config.initialization);
+    timing.initialization_wall_ns = elapsed_ns(initialization_start);
+
+    const auto search_start = NativeClock::now();
+    solver.solve(config.max_epochs, min_delta);
+    timing.search_wall_ns = elapsed_ns(search_start);
+
+    const auto final_validation_start = NativeClock::now();
+    solver.verify_final_partition();
+    timing.final_validation_wall_ns = elapsed_ns(final_validation_start);
+
+    const auto materialization_start = NativeClock::now();
     std::vector<NodeId> representative_of(problem.node_count());
     std::vector<std::uint8_t> is_representative(problem.node_count(), 0);
     for (NodeId node = 0; node < problem.node_count(); ++node) {
@@ -2362,6 +2487,8 @@ PartitionResult partition(
     const auto raw_audit = solver.current_audit();
     const auto final_metrics = solver.current_metrics();
     const auto termination_reason = solver.termination_reason();
+    const auto final_refinement_termination_reason =
+        solver.final_refinement_termination_reason();
     PartitionAudit audit{
         .recall_weight = parsed_lambda,
         .reference_edges = problem.reference_edges,
@@ -2373,8 +2500,11 @@ PartitionResult partition(
         .f1 = final_metrics.f1};
     SolverStatistics statistics{
         .rounds = solver.rounds(),
-        .termination_reason = termination_reason};
-    return {
+        .termination_reason = termination_reason,
+        .final_refinement_termination_reason =
+            final_refinement_termination_reason,
+        .initialization = solver.initialization_statistics()};
+    PartitionResult result{
         .representatives = std::move(representatives),
         .representative_of = std::move(representative_of),
         .audit = std::move(audit),
@@ -2384,6 +2514,10 @@ PartitionResult partition(
             solver.selected_initialization(),
             termination_reason),
         .statistics = std::move(statistics)};
+    timing.result_materialization_wall_ns = elapsed_ns(materialization_start);
+    timing.native_total_wall_ns = elapsed_ns(native_start);
+    result.statistics.timing = timing;
+    return result;
 }
 
 }  // namespace reppa

@@ -71,8 +71,16 @@ result = partition_csr(
     threads=8,
     max_epochs=5,
     initialization="asc",
+    validate_input=True,
 )
 ```
+
+`validate_input=True` is the safe default and verifies the complete CSR
+contract. For an immutable CSR already validated during a controlled export,
+`validate_input=False` selects trusted-input mode: it retains constant-time
+array shape and size checks, but skips the full offset, arc, reverse-arc, and
+admissibility-symmetry scan. Invalid trusted input can violate native solver
+preconditions, so this mode must not be used for arbitrary caller data.
 
 `result` contains `representatives`, `representative_of`, `audit`, `rounds`, and `provenance`.
 The audit and every round expose the exact optimized `objective` in addition

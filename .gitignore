@@ -15,3 +15,5 @@ install_manifest.txt
 RePPAConfig.cmake
 RePPAConfigVersion.cmake
 RePPATargets.cmake
+b*
+d*
